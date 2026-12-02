@@ -1,0 +1,14 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: sustainability-atlas
+
+resources:
+  - config/backend-config.yaml
+  - frontend/frontend.yaml
+  - storage/policy-zips-pvc.yaml
+  - postgres/postgres.yaml
+  - redict/redict.yaml
+  - ipfs/ipfs.yaml
+  - api/api.yaml
+  - workers/workers.yaml

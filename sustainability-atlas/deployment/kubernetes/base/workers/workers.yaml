@@ -1,0 +1,547 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker-mainnet-ingest
+  labels:
+    app.kubernetes.io/name: worker-mainnet-ingest
+    app.kubernetes.io/part-of: sustainability-atlas
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: worker-mainnet-ingest
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: worker-mainnet-ingest
+        app.kubernetes.io/part-of: sustainability-atlas
+    spec:
+      containers:
+        - name: worker
+          image: sustainability-atlas-backend:develop
+          imagePullPolicy: IfNotPresent
+          command:
+            - node
+            - dist/src/worker/main.js
+          envFrom:
+            - configMapRef:
+                name: sustainability-atlas-config
+            - secretRef:
+                name: sustainability-atlas-secrets
+          env:
+            - name: HEDERA_NET
+              value: mainnet
+            - name: WORKER_QUEUES
+              value: "mirror-node-topics,mirror-node-topics-priority,mirror-node-messages"
+            - name: SCHEDULER_ENABLED
+              value: "true"
+            - name: WORKER_MAX_CONCURRENCY_FACTOR
+              value: "2"
+            - name: IPFS_GATEWAYS
+              value: "http://ipfs:8080/ipfs/,https://ipfs.io/ipfs/"
+            - name: POLICY_ZIP_STORAGE_PATH
+              value: /app/data/policy-zips
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              cpu: 1
+              memory: 512Mi
+          volumeMounts:
+            - name: policy-zips
+              mountPath: /app/data/policy-zips
+      nodeSelector:
+        climission.io/node-pool: sa
+        kubernetes.io/arch: arm64
+      tolerations:
+        - key: climission.io/node-pool
+          operator: Equal
+          value: sa
+          effect: NoSchedule
+        - key: kubernetes.io/arch
+          operator: Equal
+          value: arm64
+          effect: NoSchedule
+      volumes:
+        - name: policy-zips
+          persistentVolumeClaim:
+            claimName: policy-zips
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker-mainnet-media
+  labels:
+    app.kubernetes.io/name: worker-mainnet-media
+    app.kubernetes.io/part-of: sustainability-atlas
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: worker-mainnet-media
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: worker-mainnet-media
+        app.kubernetes.io/part-of: sustainability-atlas
+    spec:
+      containers:
+        - name: worker
+          image: sustainability-atlas-backend:develop
+          imagePullPolicy: IfNotPresent
+          command:
+            - node
+            - dist/src/worker/main.js
+          envFrom:
+            - configMapRef:
+                name: sustainability-atlas-config
+            - secretRef:
+                name: sustainability-atlas-secrets
+          env:
+            - name: HEDERA_NET
+              value: mainnet
+            - name: WORKER_QUEUES
+              value: "ipfs-files,policy-decode,project-reparse"
+            - name: SCHEDULER_ENABLED
+              value: "false"
+            - name: IPFS_GATEWAYS
+              value: "http://ipfs:8080/ipfs/,https://ipfs.io/ipfs/"
+            - name: POLICY_ZIP_STORAGE_PATH
+              value: /app/data/policy-zips
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: 1
+              memory: 1Gi
+          volumeMounts:
+            - name: policy-zips
+              mountPath: /app/data/policy-zips
+      nodeSelector:
+        climission.io/node-pool: sa
+        kubernetes.io/arch: arm64
+      tolerations:
+        - key: climission.io/node-pool
+          operator: Equal
+          value: sa
+          effect: NoSchedule
+        - key: kubernetes.io/arch
+          operator: Equal
+          value: arm64
+          effect: NoSchedule
+      volumes:
+        - name: policy-zips
+          persistentVolumeClaim:
+            claimName: policy-zips
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker-mainnet-tokens
+  labels:
+    app.kubernetes.io/name: worker-mainnet-tokens
+    app.kubernetes.io/part-of: sustainability-atlas
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: worker-mainnet-tokens
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: worker-mainnet-tokens
+        app.kubernetes.io/part-of: sustainability-atlas
+    spec:
+      containers:
+        - name: worker
+          image: sustainability-atlas-backend:develop
+          imagePullPolicy: IfNotPresent
+          command:
+            - node
+            - dist/src/worker/main.js
+          envFrom:
+            - configMapRef:
+                name: sustainability-atlas-config
+            - secretRef:
+                name: sustainability-atlas-secrets
+          env:
+            - name: HEDERA_NET
+              value: mainnet
+            - name: WORKER_QUEUES
+              value: "mirror-node-tokens,mirror-node-retirements"
+            - name: SCHEDULER_ENABLED
+              value: "false"
+            - name: IPFS_GATEWAYS
+              value: "http://ipfs:8080/ipfs/,https://ipfs.io/ipfs/"
+            - name: POLICY_ZIP_STORAGE_PATH
+              value: /app/data/policy-zips
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          volumeMounts:
+            - name: policy-zips
+              mountPath: /app/data/policy-zips
+      nodeSelector:
+        climission.io/node-pool: sa
+        kubernetes.io/arch: arm64
+      tolerations:
+        - key: climission.io/node-pool
+          operator: Equal
+          value: sa
+          effect: NoSchedule
+        - key: kubernetes.io/arch
+          operator: Equal
+          value: arm64
+          effect: NoSchedule
+      volumes:
+        - name: policy-zips
+          persistentVolumeClaim:
+            claimName: policy-zips
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker-mainnet-maintenance
+  labels:
+    app.kubernetes.io/name: worker-mainnet-maintenance
+    app.kubernetes.io/part-of: sustainability-atlas
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: worker-mainnet-maintenance
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: worker-mainnet-maintenance
+        app.kubernetes.io/part-of: sustainability-atlas
+    spec:
+      containers:
+        - name: worker
+          image: sustainability-atlas-backend:develop
+          imagePullPolicy: IfNotPresent
+          command:
+            - node
+            - dist/src/worker/main.js
+          envFrom:
+            - configMapRef:
+                name: sustainability-atlas-config
+            - secretRef:
+                name: sustainability-atlas-secrets
+          env:
+            - name: HEDERA_NET
+              value: mainnet
+            - name: WORKER_QUEUES
+              value: "maintenance-*,policy-status"
+            - name: SCHEDULER_ENABLED
+              value: "false"
+            - name: IPFS_GATEWAYS
+              value: "http://ipfs:8080/ipfs/,https://ipfs.io/ipfs/"
+            - name: POLICY_ZIP_STORAGE_PATH
+              value: /app/data/policy-zips
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          volumeMounts:
+            - name: policy-zips
+              mountPath: /app/data/policy-zips
+      nodeSelector:
+        climission.io/node-pool: sa
+        kubernetes.io/arch: arm64
+      tolerations:
+        - key: climission.io/node-pool
+          operator: Equal
+          value: sa
+          effect: NoSchedule
+        - key: kubernetes.io/arch
+          operator: Equal
+          value: arm64
+          effect: NoSchedule
+      volumes:
+        - name: policy-zips
+          persistentVolumeClaim:
+            claimName: policy-zips
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker-testnet-ingest
+  labels:
+    app.kubernetes.io/name: worker-testnet-ingest
+    app.kubernetes.io/part-of: sustainability-atlas
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: worker-testnet-ingest
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: worker-testnet-ingest
+        app.kubernetes.io/part-of: sustainability-atlas
+    spec:
+      containers:
+        - name: worker
+          image: sustainability-atlas-backend:develop
+          imagePullPolicy: IfNotPresent
+          command:
+            - node
+            - dist/src/worker/main.js
+          envFrom:
+            - configMapRef:
+                name: sustainability-atlas-config
+            - secretRef:
+                name: sustainability-atlas-secrets
+          env:
+            - name: HEDERA_NET
+              value: testnet
+            - name: WORKER_QUEUES
+              value: "mirror-node-topics,mirror-node-topics-priority,mirror-node-messages"
+            - name: SCHEDULER_ENABLED
+              value: "true"
+            - name: WORKER_MAX_CONCURRENCY_FACTOR
+              value: "2"
+            - name: IPFS_GATEWAYS
+              value: "http://ipfs:8080/ipfs/,https://ipfs.io/ipfs/"
+            - name: POLICY_ZIP_STORAGE_PATH
+              value: /app/data/policy-zips
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              cpu: 1
+              memory: 512Mi
+          volumeMounts:
+            - name: policy-zips
+              mountPath: /app/data/policy-zips
+      nodeSelector:
+        climission.io/node-pool: sa
+        kubernetes.io/arch: arm64
+      tolerations:
+        - key: climission.io/node-pool
+          operator: Equal
+          value: sa
+          effect: NoSchedule
+        - key: kubernetes.io/arch
+          operator: Equal
+          value: arm64
+          effect: NoSchedule
+      volumes:
+        - name: policy-zips
+          persistentVolumeClaim:
+            claimName: policy-zips
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker-testnet-media
+  labels:
+    app.kubernetes.io/name: worker-testnet-media
+    app.kubernetes.io/part-of: sustainability-atlas
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: worker-testnet-media
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: worker-testnet-media
+        app.kubernetes.io/part-of: sustainability-atlas
+    spec:
+      containers:
+        - name: worker
+          image: sustainability-atlas-backend:develop
+          imagePullPolicy: IfNotPresent
+          command:
+            - node
+            - dist/src/worker/main.js
+          envFrom:
+            - configMapRef:
+                name: sustainability-atlas-config
+            - secretRef:
+                name: sustainability-atlas-secrets
+          env:
+            - name: HEDERA_NET
+              value: testnet
+            - name: WORKER_QUEUES
+              value: "ipfs-files,policy-decode,project-reparse"
+            - name: SCHEDULER_ENABLED
+              value: "false"
+            - name: IPFS_GATEWAYS
+              value: "http://ipfs:8080/ipfs/,https://ipfs.io/ipfs/"
+            - name: POLICY_ZIP_STORAGE_PATH
+              value: /app/data/policy-zips
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: 1
+              memory: 1Gi
+          volumeMounts:
+            - name: policy-zips
+              mountPath: /app/data/policy-zips
+      nodeSelector:
+        climission.io/node-pool: sa
+        kubernetes.io/arch: arm64
+      tolerations:
+        - key: climission.io/node-pool
+          operator: Equal
+          value: sa
+          effect: NoSchedule
+        - key: kubernetes.io/arch
+          operator: Equal
+          value: arm64
+          effect: NoSchedule
+      volumes:
+        - name: policy-zips
+          persistentVolumeClaim:
+            claimName: policy-zips
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker-testnet-tokens
+  labels:
+    app.kubernetes.io/name: worker-testnet-tokens
+    app.kubernetes.io/part-of: sustainability-atlas
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: worker-testnet-tokens
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: worker-testnet-tokens
+        app.kubernetes.io/part-of: sustainability-atlas
+    spec:
+      containers:
+        - name: worker
+          image: sustainability-atlas-backend:develop
+          imagePullPolicy: IfNotPresent
+          command:
+            - node
+            - dist/src/worker/main.js
+          envFrom:
+            - configMapRef:
+                name: sustainability-atlas-config
+            - secretRef:
+                name: sustainability-atlas-secrets
+          env:
+            - name: HEDERA_NET
+              value: testnet
+            - name: WORKER_QUEUES
+              value: "mirror-node-tokens,mirror-node-retirements"
+            - name: SCHEDULER_ENABLED
+              value: "false"
+            - name: IPFS_GATEWAYS
+              value: "http://ipfs:8080/ipfs/,https://ipfs.io/ipfs/"
+            - name: POLICY_ZIP_STORAGE_PATH
+              value: /app/data/policy-zips
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          volumeMounts:
+            - name: policy-zips
+              mountPath: /app/data/policy-zips
+      nodeSelector:
+        climission.io/node-pool: sa
+        kubernetes.io/arch: arm64
+      tolerations:
+        - key: climission.io/node-pool
+          operator: Equal
+          value: sa
+          effect: NoSchedule
+        - key: kubernetes.io/arch
+          operator: Equal
+          value: arm64
+          effect: NoSchedule
+      volumes:
+        - name: policy-zips
+          persistentVolumeClaim:
+            claimName: policy-zips
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker-testnet-maintenance
+  labels:
+    app.kubernetes.io/name: worker-testnet-maintenance
+    app.kubernetes.io/part-of: sustainability-atlas
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: worker-testnet-maintenance
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: worker-testnet-maintenance
+        app.kubernetes.io/part-of: sustainability-atlas
+    spec:
+      containers:
+        - name: worker
+          image: sustainability-atlas-backend:develop
+          imagePullPolicy: IfNotPresent
+          command:
+            - node
+            - dist/src/worker/main.js
+          envFrom:
+            - configMapRef:
+                name: sustainability-atlas-config
+            - secretRef:
+                name: sustainability-atlas-secrets
+          env:
+            - name: HEDERA_NET
+              value: testnet
+            - name: WORKER_QUEUES
+              value: "maintenance-*,policy-status"
+            - name: SCHEDULER_ENABLED
+              value: "false"
+            - name: IPFS_GATEWAYS
+              value: "http://ipfs:8080/ipfs/,https://ipfs.io/ipfs/"
+            - name: POLICY_ZIP_STORAGE_PATH
+              value: /app/data/policy-zips
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          volumeMounts:
+            - name: policy-zips
+              mountPath: /app/data/policy-zips
+      nodeSelector:
+        climission.io/node-pool: sa
+        kubernetes.io/arch: arm64
+      tolerations:
+        - key: climission.io/node-pool
+          operator: Equal
+          value: sa
+          effect: NoSchedule
+        - key: kubernetes.io/arch
+          operator: Equal
+          value: arm64
+          effect: NoSchedule
+      volumes:
+        - name: policy-zips
+          persistentVolumeClaim:
+            claimName: policy-zips
