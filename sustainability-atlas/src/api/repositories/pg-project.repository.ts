@@ -1161,6 +1161,8 @@ export class PgProjectRepository extends ProjectRepository {
      * Serials are matched through nft_cache."metadataTimestamp", so only credits
      * this mint actually produced are counted, even when a token spans several
      * mint events. Same ownership guard as findMintSerials.
+     *
+     * Fungible retirements have no serials and are listed by amount instead.
      */
     /** Sortable columns, whitelisted — the value is interpolated into ORDER BY. */
     private static readonly TX_SORT: Record<string, string> = {
@@ -1168,7 +1170,7 @@ export class PgProjectRepository extends ProjectRepository {
         // The displayed event, not the raw row type — otherwise a wipe-driven
         // retirement would sort among the transfers while showing "Retirement".
         event: 'event',
-        credits: 'cardinality(serials)',
+        credits: 'credits',
         serials: 'serials[1]',
     };
 
@@ -1230,9 +1232,33 @@ export class PgProjectRepository extends ProjectRepository {
             return null;
         }
 
+        const scopedTokenIds = [...new Set(scope.map(s => s.token_id).filter((t): t is string => !!t))];
+
+        // Fungible units have no serials, so a retirement can only be tied to the
+        // token. It is listed when the token belongs to one project, the same rule
+        // the project totals use. On one issuance of a token minted several times
+        // it is flagged token-level: it cannot be pinned to that issuance.
+        const fungible: Array<{ token_id: string; listed: boolean; token_level: boolean }> = scopedTokenIds.length === 0
+            ? []
+            : await this.dataSource.query(
+                `SELECT pml.token_id,
+                        COUNT(DISTINCT pml.project_key) = 1     AS listed,
+                        ($2::boolean AND COUNT(*) > 1)          AS token_level
+                 FROM project_mint_link pml
+                 JOIN token_cache tc ON tc."tokenId" = pml.token_id AND tc.type = 'FUNGIBLE_COMMON'
+                 WHERE pml.token_id = ANY($1::varchar[])
+                 GROUP BY pml.token_id`,
+                [scopedTokenIds, mintConsensusTimestamp !== null],
+            );
+        const fungibleIds = new Set(fungible.map(f => f.token_id));
+        const listedFungibleIds = fungible.filter(f => f.listed).map(f => f.token_id);
+        const tokenLevelIds = fungible.filter(f => f.listed && f.token_level).map(f => f.token_id);
+        // Transfers are only swept for NFT tokens, so fungible ones have nothing to wait for.
+        const onlyFungible = scopedTokenIds.length > 0 && scopedTokenIds.every(t => fungibleIds.has(t));
+
         const pairs = scope.filter((s): s is { token_id: string; vp_ts: string } => !!s.token_id && !!s.vp_ts);
-        if (pairs.length === 0) {
-            return { total: 0, transactions: [], transferHistorySynced: false };
+        if (pairs.length === 0 && listedFungibleIds.length === 0) {
+            return { total: 0, transactions: [], transferHistorySynced: onlyFungible };
         }
 
         const tokenIds = pairs.map(p => p.token_id);
@@ -1241,13 +1267,17 @@ export class PgProjectRepository extends ProjectRepository {
         // Transfers are read from each token's treasury account, swept in the
         // background. Until every treasury behind these credits carries a
         // watermark, an empty table means "not read yet", not "nothing moved".
-        const [sweep]: Array<{ synced: boolean }> = await this.dataSource.query(
-            `SELECT COALESCE(BOOL_AND("transferTxWatermark" IS NOT NULL), false) AS synced
-             FROM token_cache
-             WHERE "tokenId" = ANY($1::varchar[])`,
-            [tokenIds],
-        );
-        const transferHistorySynced = sweep?.synced ?? false;
+        const nftTokenIds = [...new Set(tokenIds)].filter(t => !fungibleIds.has(t));
+        let transferHistorySynced = true;
+        if (nftTokenIds.length > 0) {
+            const [sweep]: Array<{ synced: boolean }> = await this.dataSource.query(
+                `SELECT COALESCE(BOOL_AND("transferTxWatermark" IS NOT NULL), false) AS synced
+                 FROM token_cache
+                 WHERE "tokenId" = ANY($1::varchar[])`,
+                [nftTokenIds],
+            );
+            transferHistorySynced = sweep?.synced ?? false;
+        }
 
         // Retirements name their serials in an array; transfers are one row per
         // serial and are regrouped by the transaction that moved them, so a
@@ -1278,9 +1308,27 @@ export class PgProjectRepository extends ProjectRepository {
                        -- Column order must match the transfers branch below:
                        -- UNION ALL pairs columns by position, not by name.
                        true AS is_latest,
-                       0 AS retired_since
+                       0 AS retired_since,
+                       NULL::numeric AS fungible_amount,
+                       false AS token_level
                 FROM token_retire_event tre
                 WHERE tre.token_id = ANY($1::varchar[])
+                UNION ALL
+                -- Fungible retirements carry an amount instead of serials.
+                SELECT 'retirement'::text,
+                       tre.consensus_timestamp,
+                       tre.account_id,
+                       NULL::varchar,
+                       NULL::varchar,
+                       '{}'::int[],
+                       true,
+                       0,
+                       tre.amount / (10::numeric ^ COALESCE(tc.decimals, 0)),
+                       tre.token_id = ANY($4::varchar[])
+                FROM token_retire_event tre
+                JOIN token_cache tc ON tc."tokenId" = tre.token_id
+                WHERE tre.token_id = ANY($3::varchar[])
+                  AND tre.amount > 0
             ),
             -- The most recent move of each serial. Only that row can be said to
             -- describe where a credit ended up; an earlier hop sent it to the
@@ -1308,7 +1356,9 @@ export class PgProjectRepository extends ProjectRepository {
                        -- Guardian's retirement contract reads as if nothing ever
                        -- happened to them: the retirement leaves no transaction of
                        -- its own, so this is the only place it can surface.
-                       (COUNT(*) FILTER (WHERE ss.deleted))::int AS retired_since
+                       (COUNT(*) FILTER (WHERE ss.deleted))::int AS retired_since,
+                       NULL::numeric AS fungible_amount,
+                       false AS token_level
                 FROM token_transfer_event tte
                 JOIN scoped_serials ss
                   ON ss.token_id = tte.token_id AND ss.serial_number = tte.serial_number
@@ -1324,7 +1374,7 @@ export class PgProjectRepository extends ProjectRepository {
             -- in one place and lets ORDER BY sort on the value readers are shown.
             classified AS (
                 SELECT r.*, true AS is_retirement
-                FROM retirements r WHERE cardinality(r.serials) > 0
+                FROM retirements r WHERE cardinality(r.serials) > 0 OR r.fungible_amount IS NOT NULL
                 UNION ALL
                 SELECT t.*,
                        (t.is_latest
@@ -1347,7 +1397,8 @@ export class PgProjectRepository extends ProjectRepository {
                        -- party that held them — not whoever sent them.
                        CASE WHEN c.is_retirement
                             THEN COALESCE(c.account_id, c.receiver_account_id)
-                       END AS holder_account_id
+                       END AS holder_account_id,
+                       COALESCE(c.fungible_amount, cardinality(c.serials)) AS credits
                 FROM classified c
             )
         `;
@@ -1369,11 +1420,13 @@ export class PgProjectRepository extends ProjectRepository {
                 event: 'retirement' | 'transfer';
                 retirement_source: 'guardian' | 'ledger' | null;
                 holder_account_id: string | null;
+                credits: string | null;
+                token_level: boolean;
             }>,
         ] = await Promise.all([
             this.dataSource.query(
                 `${eventsSql} SELECT COUNT(*)::text AS total FROM combined`,
-                [tokenIds, vpTimestamps],
+                [tokenIds, vpTimestamps, listedFungibleIds, tokenLevelIds],
             ),
             this.dataSource.query(
                 // Whitelisted column, and direction reduced to one of two literals
@@ -1385,8 +1438,8 @@ export class PgProjectRepository extends ProjectRepository {
                  ORDER BY ${PgProjectRepository.TX_SORT[sortBy] ?? 'consensus_timestamp'} ${
                     sortDir === 'asc' ? 'ASC' : 'DESC'
                  }, consensus_timestamp DESC
-                 LIMIT $3 OFFSET $4`,
-                [tokenIds, vpTimestamps, limit, (page - 1) * limit],
+                 LIMIT $5 OFFSET $6`,
+                [tokenIds, vpTimestamps, listedFungibleIds, tokenLevelIds, limit, (page - 1) * limit],
             ),
         ]);
 
@@ -1404,6 +1457,8 @@ export class PgProjectRepository extends ProjectRepository {
                 senderAccountId: r.event === 'retirement' ? null : (r.sender_account_id ?? null),
                 receiverAccountId: r.event === 'retirement' ? null : (r.receiver_account_id ?? null),
                 serials: (r.serials ?? []).map(Number),
+                credits: Number(r.credits ?? 0),
+                tokenLevel: !!r.token_level,
                 // Only a transfer can be partly retired — some of the lot claimed
                 // as an offset, the rest still tradable. A retirement covers every
                 // serial it names, so the count adds nothing there.

@@ -9,7 +9,7 @@ import { LeaderLock } from '@shared/redis/leader-lock';
 import { canEnqueueBulk } from '@shared/redis/redis-headroom';
 import { ROOT_TOPICS } from '@shared/config/configuration';
 import { PolicyDecodeJobData } from '../processors/policy-decode.processor';
-import { TREASURY_TRANSFERS_JOB } from '../processors/token-sync.processor';
+import { REFRESH_SERIALS_JOB, TREASURY_TRANSFERS_JOB } from '../processors/token-sync.processor';
 import { BUSINESS_VIEW_PARTITIONS } from '../processors/business-view-builder.processor';
 import { DISCONTINUE_ACTIONS } from '@shared/utils/message-parser';
 import { ProjectMapperService } from '../services/project-mapper.service';
@@ -45,7 +45,12 @@ export class SyncSchedulerService implements OnModuleInit, OnModuleDestroy {
     private readonly reconcileMessageLimit = envInt('RECONCILE_MESSAGE_LIMIT', 1000);
     private readonly stuckMessageAfterMs = envInt('RECONCILE_STUCK_MESSAGE_MS', 3_600_000);
     private readonly reconcileDiscontinueReparseLimit = envInt('RECONCILE_DISCONTINUE_REPARSE_LIMIT', 200);
-    
+    /** Mint re-scan: how far back to look for unmatched mints (and stale retired serials), and how many tokens per tick. */
+    private readonly mintRescanWindowDays = envInt('RECONCILE_MINT_WINDOW_DAYS', 14);
+    private readonly mintRescanLimit = envInt('RECONCILE_MINT_LIMIT', 200);
+    /** Retire contract re-scan cadence. Starts from boot, which already queued every contract. */
+    private readonly retireRescanEveryMs = envInt('RECONCILE_RETIRE_INTERVAL_MS', 600_000);
+    private lastRetireRescanAt = Date.now();
 
     /** Topic poll dispatcher — see runDispatcher(). */
     private dispatchInterval: ReturnType<typeof setInterval> | null = null;
@@ -335,22 +340,39 @@ export class SyncSchedulerService implements OnModuleInit, OnModuleDestroy {
     private async runReconcile(): Promise<void> {
         if (!this.isLeader || this.reconcileRunning) return;
         this.reconcileRunning = true;
+        const tickStart = Date.now();
         try {
-            const topics = await this.rescueDeadTopicChains();
-            const messages = await this.rescueStuckMessages();
-            const reparsed = await this.rescueUnparsedDiscontinueMessages();
-            const policyTopics = await this.requeueUnsettledPolicyTopics();
-            if (topics > 0 || messages > 0 || reparsed > 0 || policyTopics > 0) {
+            // Each step is isolated, so one failing query does not skip the rest.
+            const topics = await this.reconcileStep('topic chains', () => this.rescueDeadTopicChains());
+            const messages = await this.reconcileStep('stuck messages', () => this.rescueStuckMessages());
+            const reparsed = await this.reconcileStep('discontinue re-parse', () => this.rescueUnparsedDiscontinueMessages());
+            const policyTopics = await this.reconcileStep('policy topics', () => this.requeueUnsettledPolicyTopics());
+            const mintTokens = await this.reconcileStep('mint re-scan', () => this.requeueUnmatchedMintTokens());
+            const retireContracts = await this.reconcileStep('retire re-scan', () => this.requeueRetireContracts(tickStart));
+            const retiredSerials = await this.reconcileStep('retired serial refresh', () => this.requeueStaleRetiredSerials());
+            if (topics > 0 || messages > 0 || reparsed > 0 || policyTopics > 0
+                || mintTokens > 0 || retireContracts > 0 || retiredSerials > 0) {
                 this.logger.log(
                     `Reconciler: restarted ${topics} topic chain(s), re-queued ${messages} stuck message(s)` +
                     (reparsed > 0 ? `, re-parsed ${reparsed} legacy discontinue message(s)` : '') +
-                    (policyTopics > 0 ? `, re-checked ${policyTopics} unsettled policy topic(s)` : ''),
+                    (policyTopics > 0 ? `, re-checked ${policyTopics} unsettled policy topic(s)` : '') +
+                    (mintTokens > 0 ? `, re-scanned ${mintTokens} token(s) with unmatched mints` : '') +
+                    (retireContracts > 0 ? `, re-scanned ${retireContracts} retirement contract(s)` : '') +
+                    (retiredSerials > 0 ? `, refreshed retired serials of ${retiredSerials} token(s)` : ''),
                 );
             }
-        } catch (error) {
-            this.logger.warn(`Reconciler failed: ${(error as Error).message}`);
         } finally {
             this.reconcileRunning = false;
+        }
+    }
+
+    /** Runs one reconciler step, logging and swallowing its failure. */
+    private async reconcileStep(label: string, step: () => Promise<number>): Promise<number> {
+        try {
+            return await step();
+        } catch (error) {
+            this.logger.warn(`Reconciler step "${label}" failed: ${(error as Error).message}`);
+            return 0;
         }
     }
 
@@ -617,6 +639,102 @@ export class SyncSchedulerService implements OnModuleInit, OnModuleDestroy {
     }
 
     /**
+     * Re-syncs tokens whose recent mints have no on-chain match yet, and tokens
+     * that were never cached. Guardian's mint VP carries no tokenId, so no
+     * message triggers a sync when a mint lands. The linker updates the status
+     * on the next business view rebuild.
+     */
+    private async requeueUnmatchedMintTokens(): Promise<number> {
+        if (this.mintRescanLimit <= 0) return 0;
+        // Consensus timestamps all have 10 digit seconds, so text order is time order.
+        const cutoff = String(Math.floor(Date.now() / 1000) - this.mintRescanWindowDays * 86_400);
+        const rows: Array<{ tokenId: string; serialNumber: number | null }> = await this.dataSource.query(
+            // Least recently synced first, so every token gets its turn.
+            `SELECT pml.token_id AS "tokenId", MAX(tc."serialNumber") AS "serialNumber"
+               FROM project_mint_link pml
+               LEFT JOIN token_cache tc ON tc."tokenId" = pml.token_id
+              WHERE pml.token_id ~ '^[0-9]+\\.[0-9]+\\.[0-9]+$'
+                AND pml.mint_consensus_timestamp >= $1
+                AND (pml.mint_match_status IN ('unmatched', 'mismatch') OR tc."tokenId" IS NULL)
+              GROUP BY pml.token_id
+              ORDER BY MIN(tc."lastUpdate") ASC NULLS FIRST
+              LIMIT $2`,
+            [cutoff, this.mintRescanLimit],
+        );
+        if (rows.length === 0) return 0;
+
+        await this.tokenQueue.addBulk(
+            rows.map(row => ({
+                name: 'sync',
+                data: { tokenId: row.tokenId, fetchNfts: true, fromSerial: row.serialNumber || 0 },
+                opts: {
+                    // Removed when done so the next tick can add it again.
+                    // Adding it while it is still queued does nothing.
+                    jobId: `token-${row.tokenId}-rescan`,
+                    removeOnComplete: true,
+                    removeOnFail: true,
+                    // Run ahead of any boot backlog on the queue.
+                    lifo: true,
+                },
+            })),
+        );
+        return rows.length;
+    }
+
+    /**
+     * Re-syncs every retirement contract on a fixed cadence, including contracts
+     * from newly published policies.
+     */
+    private async requeueRetireContracts(tickStart: number): Promise<number> {
+        if (this.retireRescanEveryMs <= 0) return 0;
+        // Half a tick of slack for timing jitter.
+        if (tickStart - this.lastRetireRescanAt < this.retireRescanEveryMs - this.reconcileEveryMs / 2) return 0;
+
+        await this.upsertParsedContracts();
+        const contracts: Array<{ contract_id: string }> = await this.dataSource.query(
+            `SELECT contract_id FROM contract_cache WHERE contract_type = 'RETIRE'`,
+        );
+        await this.addBulkChunked(this.retireQueue, contracts.map(c => ({
+            name: 'sync',
+            data: { contractId: c.contract_id },
+            // Same dedup as the mint re-scan above.
+            opts: { jobId: `retire-${c.contract_id}-rescan`, removeOnComplete: true, removeOnFail: true },
+        })));
+        // Set after success, so a failed run is retried on the next tick.
+        this.lastRetireRescanAt = tickStart;
+        return contracts.length;
+    }
+
+    /**
+     * Re-reads NFT serials that a recorded retirement destroyed but the cache
+     * still shows as live.
+     */
+    private async requeueStaleRetiredSerials(): Promise<number> {
+        if (this.mintRescanLimit <= 0) return 0;
+        const cutoff = String(Math.floor(Date.now() / 1000) - this.mintRescanWindowDays * 86_400);
+        const rows: Array<{ tokenId: string; serials: number[] }> = await this.dataSource.query(
+            `SELECT n."tokenId", ARRAY_AGG(DISTINCT n."serialNumber") AS serials
+               FROM token_retire_event tre
+               CROSS JOIN LATERAL unnest(tre.serials) AS s(serial)
+               JOIN nft_cache n ON n."tokenId" = tre.token_id AND n."serialNumber" = s.serial
+              WHERE tre.consensus_timestamp >= $1
+                AND NOT n.deleted
+              GROUP BY n."tokenId"
+              LIMIT $2`,
+            [cutoff, this.mintRescanLimit],
+        );
+        if (rows.length === 0) return 0;
+
+        await this.tokenQueue.addBulk(rows.map(row => ({
+            name: REFRESH_SERIALS_JOB,
+            data: { tokenId: row.tokenId, serials: row.serials.map(Number) },
+            // Same dedup and priority as the mint re-scan above.
+            opts: { jobId: `serials-${row.tokenId}-stale`, removeOnComplete: true, removeOnFail: true, lifo: true },
+        })));
+        return rows.length;
+    }
+
+    /**
      * Tries to acquire a distributed lock for scheduler leadership.
      * Lock TTL is 30s, renewed every 15s by the leader.
      */
@@ -838,22 +956,7 @@ export class SyncSchedulerService implements OnModuleInit, OnModuleDestroy {
      */
     private async scheduleRetireSyncs(): Promise<void> {
         // Source 1 — parsed messages.
-        await this.dataSource.query(`
-            INSERT INTO contract_cache (contract_id, contract_type, topic_id, owner, last_update)
-            SELECT DISTINCT ON (m.options->>'contractId')
-                   m.options->>'contractId',
-                   m.options->>'contractType',
-                   m."topicId",
-                   m.owner,
-                   $1
-            FROM message m
-            WHERE m.type = 'Contract' AND m.options->>'contractId' IS NOT NULL
-            ORDER BY m.options->>'contractId', m."consensusTimestamp" DESC
-            ON CONFLICT (contract_id) DO UPDATE SET
-                contract_type = COALESCE(EXCLUDED.contract_type, contract_cache.contract_type),
-                topic_id      = COALESCE(EXCLUDED.topic_id, contract_cache.topic_id),
-                owner         = COALESCE(EXCLUDED.owner, contract_cache.owner)
-        `, [Date.now().toString()]);
+        await this.upsertParsedContracts();
 
         // Source 2 — raw payloads of Contract messages parsed before contractId
         // was extracted. Decoded in JS so one malformed payload can't abort the
@@ -898,6 +1001,32 @@ export class SyncSchedulerService implements OnModuleInit, OnModuleDestroy {
         })));
 
         this.logger.log(`Enqueued ${retireContracts.length} retirement contract sync(s)`);
+    }
+
+    /** Copies contracts named by parsed Contract messages into contract_cache. */
+    private async upsertParsedContracts(): Promise<void> {
+        await this.dataSource.query(`
+            INSERT INTO contract_cache (contract_id, contract_type, topic_id, owner, last_update)
+            SELECT DISTINCT ON (m.options->>'contractId')
+                   m.options->>'contractId',
+                   m.options->>'contractType',
+                   m."topicId",
+                   m.owner,
+                   $1
+            FROM message m
+            WHERE m.type = 'Contract' AND m.options->>'contractId' IS NOT NULL
+            ORDER BY m.options->>'contractId', m."consensusTimestamp" DESC
+            ON CONFLICT (contract_id) DO UPDATE SET
+                contract_type = COALESCE(EXCLUDED.contract_type, contract_cache.contract_type),
+                topic_id      = COALESCE(EXCLUDED.topic_id, contract_cache.topic_id),
+                owner         = COALESCE(EXCLUDED.owner, contract_cache.owner)
+            -- Skip unchanged rows.
+            WHERE (contract_cache.contract_type, contract_cache.topic_id, contract_cache.owner)
+                  IS DISTINCT FROM
+                  (COALESCE(EXCLUDED.contract_type, contract_cache.contract_type),
+                   COALESCE(EXCLUDED.topic_id, contract_cache.topic_id),
+                   COALESCE(EXCLUDED.owner, contract_cache.owner))
+        `, [Date.now().toString()]);
     }
 
     /**

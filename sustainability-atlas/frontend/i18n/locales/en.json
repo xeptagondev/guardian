@@ -642,6 +642,8 @@
                 "viaGuardianTooltip": "Retired inside Guardian. The registry's retirement contract recorded the claim on-chain, identifying the retiring account and the exact credit serials — a fully documented retirement.",
                 "outsideGuardianTooltip": "Retired outside Guardian. The credits were permanently destroyed on the ledger without passing through the registry's retirement contract. Their removal from circulation is certain, but no on-chain record identifies who claimed the offset or on whose behalf.",
                 "burned": "Retired",
+                "tokenLevel": "Whole token",
+                "tokenLevelTooltip": "Fungible credits have no serial numbers, so this retirement is recorded for the token as a whole. The token was minted in more than one issuance, and the ledger does not say which issuance the retired credits came from.",
                 "eventTooltip": "Transfer — the credits changed hands and remain valid for future sale or retirement. Retirement — the credits were permanently taken out of circulation and can never be used again. Every transaction is one or the other."
             },
             "location": {

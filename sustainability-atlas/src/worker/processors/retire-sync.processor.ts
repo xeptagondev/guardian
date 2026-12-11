@@ -5,6 +5,7 @@ import { DataSource } from 'typeorm';
 import { QUEUE_NAMES, getWorkerOptions } from '@shared/config/bullmq.config';
 import { HederaService } from '../services/hedera.service';
 import { RETIRE_EXECUTED_TOPIC, decodeRetireEvent } from '../services/retire-event.decoder';
+import { REFRESH_SERIALS_JOB } from './token-sync.processor';
 
 export interface RetireSyncJobData {
     contractId: string;
@@ -36,6 +37,7 @@ export class RetireSyncProcessor extends WorkerHost {
         private readonly hederaService: HederaService,
         private readonly dataSource: DataSource,
         @InjectQueue(QUEUE_NAMES.RETIRE_SYNC) private readonly retireQueue: Queue,
+        @InjectQueue(QUEUE_NAMES.TOKEN_SYNC) private readonly tokenQueue: Queue,
     ) {
         super();
     }
@@ -56,6 +58,8 @@ export class RetireSyncProcessor extends WorkerHost {
             if (logs.length === 0) {
                 break;
             }
+            /** Serials retired per token on this page, to refresh their deleted flags. */
+            const retiredSerials = new Map<string, number[]>();
 
             for (const log of logs) {
                 if (log.topics?.[0] !== RETIRE_EXECUTED_TOPIC) {
@@ -106,10 +110,19 @@ export class RetireSyncProcessor extends WorkerHost {
                         ],
                     );
                     ingested++;
+                    if (token.serials.length > 0) {
+                        const list = retiredSerials.get(token.tokenId) ?? [];
+                        for (const serial of token.serials) list.push(serial);
+                        retiredSerials.set(token.tokenId, list);
+                    }
                 }
             }
 
-            watermark = logs[logs.length - 1].timestamp;
+            // Queued before the watermark moves, so a retry re-reads this page.
+            const pageEnd = logs[logs.length - 1].timestamp;
+            await this.queueSerialRefresh(retiredSerials, `${contractId}-${pageEnd}`);
+
+            watermark = pageEnd;
             await this.dataSource.query(
                 `UPDATE contract_cache SET log_watermark = $1, last_update = $2 WHERE contract_id = $3`,
                 [watermark, Date.now().toString(), contractId],
@@ -144,6 +157,31 @@ export class RetireSyncProcessor extends WorkerHost {
             );
             this.logger.debug(
                 `Contract ${contractId}: page budget reached at ${watermark} — continuing`,
+            );
+        }
+    }
+
+    /**
+     * Queues a re-read of the serials a retirement destroyed, for NFT tokens
+     * only, so nft_cache.deleted and the retired counts stay current.
+     */
+    private async queueSerialRefresh(retiredSerials: Map<string, number[]>, batchKey: string): Promise<void> {
+        if (retiredSerials.size === 0) return;
+        const nftTokens: Array<{ tokenId: string }> = await this.dataSource.query(
+            `SELECT "tokenId" FROM token_cache WHERE "tokenId" = ANY($1::varchar[]) AND type = 'NON_FUNGIBLE_UNIQUE'`,
+            [[...retiredSerials.keys()]],
+        );
+        for (const { tokenId } of nftTokens) {
+            await this.tokenQueue.add(
+                REFRESH_SERIALS_JOB,
+                { tokenId, serials: [...new Set(retiredSerials.get(tokenId) ?? [])] },
+                {
+                    jobId: `serials-${tokenId}-${batchKey}`,
+                    removeOnComplete: true,
+                    removeOnFail: true,
+                    // Run ahead of queued work.
+                    lifo: true,
+                },
             );
         }
     }

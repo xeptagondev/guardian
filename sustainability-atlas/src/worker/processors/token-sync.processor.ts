@@ -3,7 +3,7 @@ import { Logger } from '@nestjs/common';
 import { Job, Queue } from 'bullmq';
 import { DataSource } from 'typeorm';
 import { QUEUE_NAMES, getWorkerOptions } from '@shared/config/bullmq.config';
-import { HederaService } from '../services/hedera.service';
+import { HederaService, NftInfo } from '../services/hedera.service';
 
 export interface TokenSyncJobData {
     tokenId: string;
@@ -27,6 +27,15 @@ export interface TreasuryTransferJobData {
 /** Job name for {@link TreasuryTransferJobData}; anything else is a token sync. */
 export const TREASURY_TRANSFERS_JOB = 'treasury-transfers';
 
+/** Re-reads specific NFT serials, for example after a retirement. */
+export interface RefreshSerialsJobData {
+    tokenId: string;
+    serials: number[];
+}
+
+/** Job name for {@link RefreshSerialsJobData}. */
+export const REFRESH_SERIALS_JOB = 'refresh-serials';
+
 @Processor(QUEUE_NAMES.TOKEN_SYNC, getWorkerOptions(QUEUE_NAMES.TOKEN_SYNC))
 export class TokenSyncProcessor extends WorkerHost {
     private readonly logger = new Logger(TokenSyncProcessor.name);
@@ -39,9 +48,14 @@ export class TokenSyncProcessor extends WorkerHost {
         super();
     }
 
-    async process(job: Job<TokenSyncJobData | TreasuryTransferJobData>): Promise<void> {
+    async process(job: Job<TokenSyncJobData | TreasuryTransferJobData | RefreshSerialsJobData>): Promise<void> {
         if (job.name === TREASURY_TRANSFERS_JOB) {
             await this.syncTreasuryTransfers((job.data as TreasuryTransferJobData).treasury);
+            return;
+        }
+        if (job.name === REFRESH_SERIALS_JOB) {
+            const { tokenId, serials } = job.data as RefreshSerialsJobData;
+            await this.refreshNftSerials(tokenId, serials);
             return;
         }
 
@@ -234,11 +248,7 @@ export class TokenSyncProcessor extends WorkerHost {
         }
     }
 
-    private async syncNftSerials(tokenId: string, fromSerial: number, now: string): Promise<void> {
-        const { nfts } = await this.hederaService.getSerials(tokenId, fromSerial);
-
-        let maxSerial = fromSerial;
-
+    private async upsertNfts(tokenId: string, nfts: NftInfo[], now: string): Promise<void> {
         for (const nft of nfts) {
             const metadata = nft.metadata || null;
             await this.dataSource.query(
@@ -252,7 +262,36 @@ export class TokenSyncProcessor extends WorkerHost {
                     deleted = EXCLUDED.deleted`,
                 [tokenId, nft.serial_number, now, metadata, this.decodeVpTimestamp(metadata), nft.account_id ?? null, nft.deleted ?? false],
             );
+        }
+    }
 
+    /**
+     * Re-reads the given serials from Mirror Node, one page per 100-serial window.
+     * Does not move the token's walk watermark.
+     */
+    private async refreshNftSerials(tokenId: string, serials: number[]): Promise<void> {
+        const pending = [...new Set(serials)]
+            .filter(s => Number.isInteger(s) && s > 0)
+            .sort((a, b) => a - b);
+        const now = Date.now().toString();
+
+        let i = 0;
+        while (i < pending.length) {
+            const { nfts } = await this.hederaService.getSerials(tokenId, pending[i] - 1);
+            await this.upsertNfts(tokenId, nfts, now);
+            // Skip every pending serial this page reached. An empty page still
+            // moves past the serial that was asked for.
+            const reached = nfts.length > 0 ? nfts[nfts.length - 1].serial_number : pending[i];
+            while (i < pending.length && pending[i] <= reached) i++;
+        }
+    }
+
+    private async syncNftSerials(tokenId: string, fromSerial: number, now: string): Promise<void> {
+        const { nfts } = await this.hederaService.getSerials(tokenId, fromSerial);
+
+        await this.upsertNfts(tokenId, nfts, now);
+        let maxSerial = fromSerial;
+        for (const nft of nfts) {
             if (nft.serial_number > maxSerial) {
                 maxSerial = nft.serial_number;
             }
