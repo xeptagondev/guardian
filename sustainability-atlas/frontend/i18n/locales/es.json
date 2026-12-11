@@ -642,6 +642,8 @@
                 "viaGuardianTooltip": "Retirado dentro de Guardian. El contrato de retiro del registro dejó constancia de la reclamación en la cadena, identificando la cuenta que retiró y los seriales exactos de los créditos: un retiro plenamente documentado.",
                 "outsideGuardianTooltip": "Retirado fuera de Guardian. Los créditos se destruyeron de forma permanente en la cadena sin pasar por el contrato de retiro del registro. Su salida de circulación es indudable, pero ningún registro en la cadena identifica quién reclamó la compensación ni en nombre de quién.",
                 "burned": "Retirado",
+                "tokenLevel": "Token completo",
+                "tokenLevelTooltip": "Los créditos fungibles no tienen números de serie, por lo que este retiro se registra para el token en su conjunto. El token se emitió en más de una emisión y el registro contable no indica de qué emisión provienen los créditos retirados.",
                 "eventTooltip": "Transferencia: los créditos cambiaron de titular y siguen siendo válidos para su venta o retiro futuro. Retiro: los créditos salieron de circulación de forma permanente y no pueden volver a utilizarse. Cada transacción es una cosa o la otra."
             },
             "location": {

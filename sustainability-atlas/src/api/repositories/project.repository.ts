@@ -79,8 +79,12 @@ export interface MintTransactionRow {
     /** Transfers only. A retirement has no counterparty: the credits left circulation rather than moving to another account. */
     senderAccountId: string | null;
     receiverAccountId: string | null;
-    /** Serials from this mint event affected by this transaction. */
+    /** Serials from this mint event affected by this transaction. Empty for fungible retirements. */
     serials: number[];
+    /** Credits affected: the serial count, or the retired amount for a fungible retirement. */
+    credits: number;
+    /** A fungible retirement of a token minted several times: recorded for the token, not tied to this issuance. */
+    tokenLevel: boolean;
     /**
      * On a transfer, how many of the credits it moved have since been retired.
      *
@@ -102,7 +106,7 @@ export interface MintTransactionsResult {
      * result is "not known yet" rather than "nothing happened" — a distinction
      * the reader cannot otherwise make, since both look like an empty table.
      * Retirements are unaffected: they come from the retirement contracts, not
-     * from the treasury sweep.
+     * from the treasury sweep. Fungible tokens are not swept and count as synced.
      */
     transferHistorySynced: boolean;
 }

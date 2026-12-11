@@ -267,8 +267,26 @@ export class MintTransactionDto {
     @ApiProperty({ nullable: true, description: 'Account the credits moved to. Transfers only.' })
     receiverAccountId: string | null;
 
-    @ApiProperty({ type: [Number], description: 'Serials from this mint event affected by the transaction, ascending' })
+    @ApiProperty({
+        type: [Number],
+        description: 'Serials from this mint event affected by the transaction, ascending. Empty for fungible retirements.',
+    })
     serials: number[];
+
+    @ApiProperty({
+        description:
+            'Credits affected by the transaction: the serial count, or the retired amount (in display ' +
+            'units) for a fungible retirement, which has no serials.',
+    })
+    credits: number;
+
+    @ApiProperty({
+        description:
+            'True for a fungible retirement shown on one issuance of a token that was minted several ' +
+            'times. Fungible units carry no serials, so the retirement is recorded for the token and ' +
+            'cannot be tied to this particular issuance.',
+    })
+    tokenLevel: boolean;
 
     @ApiProperty({
         description:
@@ -287,7 +305,8 @@ export class MintTransactionsResponseDto {
             'Whether every treasury behind these credits has had its transfer history ingested. ' +
             'False means transfers may exist that have not been read yet, so an empty result is ' +
             '"not known yet" rather than "nothing happened". Retirements are unaffected, as they come ' +
-            'from the retirement contracts, not from the treasury sweep.',
+            'from the retirement contracts, not from the treasury sweep. Fungible tokens are not swept ' +
+            'and count as synced.',
     })
     transferHistorySynced: boolean;
 

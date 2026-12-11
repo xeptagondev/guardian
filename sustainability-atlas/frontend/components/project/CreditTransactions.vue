@@ -175,7 +175,7 @@ function serialRanges(serials: number[]): string {
                     </tr>
                 </thead>
                 <tbody class="divide-y">
-                    <tr v-for="tx in rows" :key="`${tx.event}-${tx.consensusTimestamp}-${tx.serials[0]}`" class="hover:bg-muted/30 transition-colors">
+                    <tr v-for="(tx, i) in rows" :key="`${tx.event}-${tx.consensusTimestamp}-${tx.serials[0] ?? i}`" class="hover:bg-muted/30 transition-colors">
                         <td class="py-3 px-5 text-muted-foreground tabular-nums whitespace-nowrap">{{ txDate(tx.consensusTimestamp) }}</td>
                         <td class="py-3 px-4">
                             <!-- Credits either changed hands or left circulation:
@@ -209,9 +209,17 @@ function serialRanges(serials: number[]): string {
                                 <code class="bg-muted rounded px-1.5 py-0.5 font-mono">{{ tx.receiverAccountId ?? '—' }}</code>
                             </template>
                         </td>
-                        <td class="py-3 px-4 text-right tabular-nums font-medium">{{ formatNumber(tx.serials.length) }}</td>
+                        <td class="py-3 px-4 text-right tabular-nums font-medium">
+                            {{ formatNumber(tx.credits ?? tx.serials.length) }}
+                            <!-- Fungible units have no serials, so this retirement belongs to the token as a whole. -->
+                            <div v-if="tx.tokenLevel" class="mt-0.5 flex items-center justify-end gap-1 text-[10px] font-normal text-muted-foreground">
+                                {{ $t('projects.detail.lifecycle.tokenLevel') }}
+                                <InfoTooltip :text="$t('projects.detail.lifecycle.tokenLevelTooltip')" />
+                            </div>
+                        </td>
                         <td class="py-3 px-4">
-                            <div class="font-mono text-[11px] text-muted-foreground">{{ serialRanges(tx.serials) }}</div>
+                            <!-- Fungible retirements have no serials. -->
+                            <div class="font-mono text-[11px] text-muted-foreground">{{ tx.serials.length ? serialRanges(tx.serials) : '-' }}</div>
                             <!-- Part of the transferred lot has since been retired while
                                  the rest remains in circulation. That split applies to
                                  individual serials, so it belongs with them rather than

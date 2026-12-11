@@ -70,7 +70,12 @@ export interface MintTransaction {
     holderAccountId: string | null;
     senderAccountId: string | null;
     receiverAccountId: string | null;
+    /** Empty for fungible retirements. */
     serials: number[];
+    /** Serial count, or the retired amount for a fungible retirement. */
+    credits?: number;
+    /** Fungible retirement recorded for the token, not tied to this issuance. */
+    tokenLevel?: boolean;
     /** On a transfer, how many of the credits it moved have since been retired; the rest remain tradable. */
     retiredSince: number;
 }
